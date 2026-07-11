@@ -1,102 +1,95 @@
-from dataclasses import dataclass
-from datetime import datetime
-from enum import Enum
-from typing import Optional
-from forex_domain import Currency
+"""Economic calendar domain models and value parsing."""
+
+from __future__ import annotations
+
 import re
+from dataclasses import dataclass
+from datetime import datetime, tzinfo
+from enum import Enum
+
+from forex_domain import Currency
+
+TENTATIVE_HOUR = 23
+TENTATIVE_MINUTE = 59
+TENTATIVE_SECOND = 59
+
 
 class Impact(Enum):
+    """Normalized Forex Factory event impact."""
+
     LOW = 1
     MEDIUM = 2
     HIGH = 3
     HOLIDAY = 4
     UNKNOWN = 5
 
-@dataclass
+
+@dataclass(frozen=True, slots=True)
 class CalendarEvent:
-    """Represents a single economic calendar event from ForexFactory."""
-    time: datetime  # Timezone-aware datetime
+    """Represent one normalized Forex Factory economic calendar event."""
+
+    time: datetime
     currency: Currency
     impact: Impact
     event: str
-    actual: Optional[str] = None
-    forecast: Optional[str] = None
-    previous: Optional[str] = None
-    detail: Optional[str] = None
+    actual: str | None = None
+    forecast: str | None = None
+    previous: str | None = None
+    detail: str | None = None
+
 
 def normalize_impact(text: str) -> Impact:
-    """Convert impact text to Impact enum."""
-    text = (text or "").lower()
-    if "high" in text:
+    """Convert Forex Factory impact text to an :class:`Impact` value."""
+    normalized = (text or "").lower()
+    if "high" in normalized:
         return Impact.HIGH
-    elif "medium" in text:
+    if "medium" in normalized:
         return Impact.MEDIUM
-    elif "low" in text:
+    if "low" in normalized:
         return Impact.LOW
-    elif "non-economic" in text or "holiday" in text:
+    if "non-economic" in normalized or "holiday" in normalized:
         return Impact.HOLIDAY
     return Impact.UNKNOWN
 
-def parse_rows(rows, base_date: datetime) -> list[CalendarEvent]:
-    events = []
-    time = '0:00am'
-    for row in rows:
-        # row looks like: {"type":"object","value":[["currency",{"type":"string","value":"EUR"}], ...]}
-        values = {k: v["value"] for k, v in row["value"]}
 
-        # skip date-breakers with no event
-        if not values.get("event"):
-            continue
+def parse_time_to_datetime(
+    time_text: str,
+    base_date: datetime,
+    time_zone: tzinfo | None = None,
+) -> datetime:
+    """Parse a Forex Factory time label on ``base_date``.
 
-        t = values.get("time", '')
-        if t and len(t) > 5: # e.g. '2:30pm'
-            time = t
-        # else use the time from previous event
-
-        dtime = parse_time_to_datetime(time, base_date)
-
-        events.append(CalendarEvent(
-            time=dtime,
-            currency=Currency(symbol=values.get("currency", "")),
-            impact=normalize_impact(values.get("impact", "")),
-            event=values.get("event", "")
-            # actual=values.get("actual", ""),
-            # forecast=values.get("forecast", ""),
-            # previous=values.get("previous", ""),
-            # has_detail=values.get("hasDetail", False),
-            # class_name=values.get("className", ""),
-        ))
-    return events
-
-def parse_time_to_datetime(time_text: str, base_date: datetime) -> datetime:
+    Blank labels must be resolved by the caller because they inherit the previous
+    row's time. All-day events sort at midnight and tentative/day-number events
+    sort at the end of the day.
     """
-    Shared time parsing logic for both extraction modes.
-    Converts ForexFactory time text to datetime object.
-    """
-    event_dt = base_date
-    time_lower = time_text.lower()
+    normalized = time_text.strip().lower()
+    event_time = base_date.replace(microsecond=0)
 
-    if "day" in time_lower and "all day" in time_lower:
-        event_dt = event_dt.replace(hour=0, minute=0, second=0)
-    elif "day" in time_lower:
-        event_dt = event_dt.replace(hour=23, minute=59, second=59)
-    elif "data" in time_lower:
-        event_dt = event_dt.replace(hour=0, minute=0, second=1)
+    if normalized == "all day":
+        event_time = event_time.replace(hour=0, minute=0, second=0)
+    elif "tentative" in normalized or "day" in normalized:
+        event_time = event_time.replace(
+            hour=TENTATIVE_HOUR,
+            minute=TENTATIVE_MINUTE,
+            second=TENTATIVE_SECOND,
+        )
     else:
-        m = re.search(r'(\d{1,2}):(\d{2})\s*(am|pm)?', time_lower)
-        if m:
-            hh = int(m.group(1))
-            mm = int(m.group(2))
-            ampm = m.group(3)
-            if ampm:
-                ampm = ampm.lower()
-                if ampm == 'pm' and hh < 12:
-                    hh += 12
-                if ampm == 'am' and hh == 12:
-                    hh = 0
-            try:
-                event_dt = event_dt.replace(hour=hh, minute=mm, second=0)
-            except Exception:
-                event_dt = event_dt.replace(hour=0, minute=0, second=0)
+        match = re.search(r"(\d{1,2}):(\d{2})\s*(am|pm)?", normalized)
+        if not match:
+            event_time = event_time.replace(hour=0, minute=0, second=0)
+        else:
+            hour = int(match.group(1))
+            minute = int(match.group(2))
+            meridiem = match.group(3)
+            if minute > 59 or hour > (12 if meridiem else 23):
+                raise ValueError(f"Invalid calendar time: {time_text!r}")
+            if meridiem == "pm" and hour < 12:
+                hour += 12
+            elif meridiem == "am" and hour == 12:
+                hour = 0
+            event_time = event_time.replace(hour=hour, minute=minute, second=0)
 
-    return event_dt
+    if time_zone is not None:
+        event_time = event_time.replace(tzinfo=time_zone)
+    return event_time

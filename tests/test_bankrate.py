@@ -1,11 +1,12 @@
 """Unit tests for bank rate parsing functions."""
+
 import unittest
 from datetime import date
 
 from economic_calendar.bankrate_scraper import (
+    _parse_next_date,
     _parse_rate_percentage,
     _parse_updated_date,
-    _parse_next_date
 )
 
 
@@ -26,6 +27,10 @@ class TestBankRateParsing(unittest.TestCase):
     def test_parse_rate_percentage_zero(self):
         """Test parsing zero rate."""
         self.assertAlmostEqual(_parse_rate_percentage("0.00%"), 0.0)
+
+    def test_parse_rate_percentage_negative(self):
+        """Test parsing a negative central-bank rate."""
+        self.assertAlmostEqual(_parse_rate_percentage("-0.25%"), -0.0025)
 
     def test_parse_rate_percentage_no_percent_sign(self):
         """Test parsing without percent sign."""
@@ -85,5 +90,5 @@ class TestBankRateParsing(unittest.TestCase):
         self.assertIsNone(result)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

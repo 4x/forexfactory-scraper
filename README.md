@@ -1,172 +1,129 @@
-# ForexFactory Scraper
+# Economic Calendar
 
-Scrape economic calendar events from ForexFactory.com and return as a pandas DataFrame.
+Deterministically scrape Forex Factory economic calendar events and central-bank rates into pandas DataFrames, with optional CSV persistence.
 
-## Installation
+This is a normal Python package and scheduled-data workflow. It does not contain or require an agent skill.
 
-### As an editable package (recommended)
+## Standalone uv setup
 
-```bash
-# Clone the repository
-git clone https://github.com/4x/economic-calendar.git
-cd economic-calendar
+The repository owns its virtual environment and `uv.lock`, even though it remains physically nested under `HawaiiFX/packages`.
 
-# Install with uv (recommended)
-uv pip install -e .
+The expected sibling layout is:
 
-# Or with pip
-pip install -e .
+```text
+HawaiiFX/
+└── packages/
+    ├── economic-calendar/
+    ├── forex-domain/
+    └── hawaiifx-logging/
 ```
 
-### Dependencies
+`forex-domain` and `hawaiifx-logging` are configured as editable relative path sources. From this directory, install the locked environment and verify it with:
 
-- Python 3.9+
-- Chrome browser (for nodriver)
-- [forex-domain](../forex_domain) package (local dependency)
+```powershell
+uv sync
+uv run pytest -m "not integration" -q
+```
 
-### Diagnostic output
+The empty local `[tool.uv.workspace]` table makes this nested repository its own uv project boundary. If the repository is moved away from the sibling layout, update the two paths under `[tool.uv.sources]` in `pyproject.toml`.
 
-When calendar extraction fails, the scraper saves a truncated HTML snapshot under `data/economic-calendar/debug/`. Set `ECONOMIC_CALENDAR_DEBUG_DIR` to use a different directory.
-
-## Usage from Python
-
-### Basic usage
+## Calendar API
 
 ```python
 import asyncio
 from datetime import datetime
+
 from economic_calendar import scrape_range_pandas
 
-async def main():
-    # Scrape events for a date range
-    df = await scrape_range_pandas(
-        from_date=datetime(2025, 11, 24),
-        to_date=datetime(2025, 11, 30),
-        scrape_details=False
-    )
 
-    print(f"Found {len(df)} events")
-    print(df.head())
+async def main() -> None:
+    """Fetch one week of calendar events."""
+    data = await scrape_range_pandas(
+        from_date=datetime(2026, 7, 6),
+        to_date=datetime(2026, 7, 12),
+        scrape_details=False,
+    )
+    print(data.head())
+
 
 asyncio.run(main())
 ```
 
-### With CSV output
+To maintain a CSV cache, pass `output_csv`:
 
 ```python
-df = await scrape_range_pandas(
-    from_date=datetime(2025, 11, 24),
-    to_date=datetime(2025, 11, 30),
-    output_csv="calendar.csv",  # Optional: save to CSV
-    scrape_details=False
+data = await scrape_range_pandas(
+    from_date=datetime(2026, 7, 6),
+    to_date=datetime(2026, 7, 12),
+    output_csv="data/calendar.csv",
 )
 ```
 
-### DataFrame structure
+The method still returns only the events from the current scrape. After the whole requested range succeeds, the CSV cache is merged and atomically replaced. Existing rows receive newly populated impact, actual, forecast, previous, and detail values; a blank fresh value does not erase populated cached data.
 
-The returned DataFrame has these columns:
+Set `scrape_details=True` to open each available event detail and serialize its specification table into the `Detail` field. Cached details are reused when possible. Detail scraping is slower because Forex Factory loads each panel on demand.
 
-| Column   | Type     | Description                                                  |
-| -------- | -------- | ------------------------------------------------------------ |
-| DateTime | str      | ISO format with timezone (e.g., `2025-11-24T08:30:00-05:00`) |
-| Currency | Currency | `Currency` object from forex_domain                          |
-| Impact   | str      | `HIGH`, `MEDIUM`, `LOW`, `HOLIDAY`, or empty                 |
-| Event    | str      | Event name                                                   |
-| Actual   | str      | Actual value (empty for future events)                       |
-| Forecast | str      | Forecasted value                                             |
-| Previous | str      | Previous value                                               |
-| Detail   | str      | Additional details (if `scrape_details=True`)                |
+## DataFrame schema
 
-### Using CalendarEvent objects
+| Column | Python representation | Description |
+| --- | --- | --- |
+| `DateTime` | `str` | ISO-8601 timestamp with the browser timezone's date-correct UTC offset |
+| `Currency` | `forex_domain.Currency` | Three-letter currency object |
+| `Impact` | `str` | `HIGH`, `MEDIUM`, `LOW`, `HOLIDAY`, or empty when unknown |
+| `Event` | `str` | Event name |
+| `Actual` | `str` | Released value, when available |
+| `Forecast` | `str` | Forecast value, when available |
+| `Previous` | `str` | Previous value, when available |
+| `Detail` | `str` | Flattened event specification table when details were requested |
+
+Forex Factory displays simultaneous events with a blank time after the first row. Those rows inherit the preceding explicit time. All-day events sort at midnight; tentative and numbered-day events sort at `23:59:59`.
+
+The browser's IANA timezone is captured with the page payload and applied through `zoneinfo`, so historical daylight-saving offsets are correct. The old implementation used today's fixed local offset for every requested date.
+
+## CLI
+
+```powershell
+uv run economic-calendar --start 2026-07-06 --end 2026-07-12 --csv data/calendar.csv
+uv run economic-calendar --start 2026-07-10 --end 2026-07-10 --details
+```
+
+## Extraction design
+
+The previous calendar scraper had two incompatible mechanisms:
+
+- an element-handle path that returned dictionaries, although the caller expected `CalendarEvent` objects;
+- a JavaScript fallback that constructed the expected domain objects, but ran only after an element-query exception.
+
+The current implementation follows the structured page-action idea described by [browsing-skills](https://github.com/browsing-skills/browsing-skills): after navigation, a maintained JavaScript action runs in the page, reads the DOM once, and returns JSON with a defined shape. Python validates that untrusted payload before creating domain objects. Optional detail panels use small open and read/close page actions because Forex Factory renders a detail panel only after the click action returns.
+
+Selectors and page actions live in `src/economic_calendar/extractor.py`; browser lifecycle, retry behavior, domain conversion, and persistence orchestration live in `src/economic_calendar/scraper.py`. A selector change therefore has one implementation path instead of two partially compatible paths.
+
+## Failures and diagnostics
+
+Malformed payloads, invalid currencies, browser failures, detail failures, and incompatible CSV files raise explicit exceptions instead of silently returning empty data or overwriting a cache.
+
+After a final page extraction failure, a truncated HTML snapshot is stored under `data/economic-calendar/debug/`. Set `ECONOMIC_CALENDAR_DEBUG_DIR` to select another runtime location.
+
+## Central-bank rates
 
 ```python
-from economic_calendar.event import CalendarEvent, Impact, normalize_impact
-from forex_domain import Currency
+from economic_calendar import scrape_bank_rates
 
-# The scraper internally creates CalendarEvent objects:
-# CalendarEvent(
-#     time=datetime(2025, 11, 24, 8, 30, tzinfo=...),
-#     currency=Currency(symbol="USD"),
-#     impact=Impact.HIGH,
-#     event="Non-Farm Payrolls",
-#     actual=None,
-#     forecast="200K",
-#     previous="150K",
-#     detail=None
-# )
+rates = await scrape_bank_rates()
 ```
 
-### Filter by impact
+The result contains `Currency`, `CurrentRate`, `Updated`, and `Next` columns. `Updated` and `Next` are currently nullable because Forex Factory's initial sidebar payload exposes the current values but does not reliably expose its on-demand popover dates. This is a separate Forex Factory sidebar operation, not an alternate calendar extraction mechanism.
 
-```python
-# Get only high-impact events
-high_impact = df[df['Impact'] == 'HIGH']
+## Tests and checks
 
-# Get events for specific currency
-usd_events = df[df['Currency'] == 'USD']
+```powershell
+uv run pytest -m "not integration" -q
+uv run pytest tests/integration -q
+uv run ruff check src tests
+uv run ruff format --check src tests
 ```
 
-### Working with timezone-aware DateTimes
-
-```python
-import pandas as pd
-
-# Parse DateTime column to datetime objects
-df['DateTime'] = pd.to_datetime(df['DateTime'])
-
-# Filter by date
-today_events = df[df['DateTime'].dt.date == datetime.today().date()]
-
-# Convert to different timezone
-df['DateTime'] = df['DateTime'].dt.tz_convert('UTC')
-```
-
-## Command Line Usage
-
-```bash
-python -m economic_calendar.main --start 2025-11-24 --end 2025-11-30 --csv events.csv
-```
-
-Options:
-
-- `--start`: Start date (YYYY-MM-DD) **required**
-- `--end`: End date (YYYY-MM-DD) **required**
-- `--csv`: Output CSV file (default: forex_factory_cache.csv)
-- `--details`: Include event details
-
-## Running Tests
-
-```bash
-# Unit tests (no network required)
-uv run python -m pytest tests/test_event.py tests/test_urls.py -v
-
-# Integration tests (requires Chrome and internet)
-uv run python -m pytest tests/integration/ -v
-
-# All tests
-uv run python -m pytest tests/ -v
-```
-
-## Project Structure
-
-```
-src/economic_calendar/
-├── __init__.py          # Package exports
-├── scraper.py           # Core scraping logic
-├── event.py             # CalendarEvent dataclass
-├── date_logic.py        # URL building utilities
-├── main.py              # CLI entry point
-└── utils/
-    ├── csv_util.py      # CSV operations
-    └── logging.py       # Logging configuration
-```
-
-## Notes
-
-- **Timezone handling**: Times are returned in local timezone (detected from system). The DateTime string includes the UTC offset (e.g., `-05:00` for EST).
-- **Rate limiting**: The scraper includes delays between requests to avoid being blocked.
-- **Chrome requirement**: Uses [nodriver](https://github.com/nicegui/nodriver) for browser automation, which requires Chrome installed.
-- **Future dates**: ForexFactory shows scheduled events for future dates with forecasts but no actual values.
+Integration tests require Chrome and internet access.
 
 ## License
 

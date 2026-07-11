@@ -2,6 +2,7 @@
 
 import unittest
 from datetime import datetime
+
 from dateutil.tz import gettz
 
 # اگر تابع build_url_for_partial_range و build_url_for_full_month در main.py هستند:
@@ -12,11 +13,10 @@ from economic_calendar.date_logic import build_url_for_full_month, build_url_for
 
 
 class TestUrlBuilders(unittest.TestCase):
-
     def test_partial_range_simple(self):
         tz = gettz("Asia/Tehran")
         start_dt = datetime(2024, 12, 20, tzinfo=tz)
-        end_dt   = datetime(2024, 12, 30, tzinfo=tz)
+        end_dt = datetime(2024, 12, 30, tzinfo=tz)
         result = build_url_for_partial_range(start_dt, end_dt)
         self.assertEqual(result, "range=dec20.2024-dec30.2024")
 
@@ -33,5 +33,5 @@ class TestUrlBuilders(unittest.TestCase):
         self.assertEqual(result, "month=jan.2025")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

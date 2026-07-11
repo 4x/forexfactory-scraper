@@ -1,40 +1,73 @@
-"""CLI entry point for ForexFactory scraper."""
-import logging
+"""Command-line entry point for the Forex Factory scraper."""
+
+from __future__ import annotations
+
 import argparse
-from datetime import datetime, timedelta
 import asyncio
-from .scraper import scrape_range_pandas
+import logging
+from datetime import datetime
+
+from .scraper import CalendarScrapeError, scrape_range_pandas
+from .utils.csv_util import CalendarCsvError
 from .utils.logging import configure_logging
 
+logger = logging.getLogger(__name__)
 
-async def main():
-    """Main CLI entry point."""
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the economic-calendar command-line parser."""
+    parser = argparse.ArgumentParser(description="Forex Factory calendar scraper")
+    parser.add_argument(
+        "--start",
+        type=datetime.fromisoformat,
+        required=True,
+        help="Start date in YYYY-MM-DD format",
+    )
+    parser.add_argument(
+        "--end",
+        type=datetime.fromisoformat,
+        required=True,
+        help="End date in YYYY-MM-DD format",
+    )
+    parser.add_argument(
+        "--csv",
+        default="forex_factory_cache.csv",
+        help="Output CSV file",
+    )
+    parser.add_argument(
+        "--details",
+        action="store_true",
+        help="Include event detail tables",
+    )
+    return parser
+
+
+async def main(argv: list[str] | None = None) -> int:
+    """Run the calendar CLI and return its process exit code."""
     configure_logging()
-    logger = logging.getLogger(__name__)
     logging.getLogger("nodriver").setLevel(logging.WARNING)
     logging.getLogger("websockets").setLevel(logging.WARNING)
+    arguments = build_parser().parse_args(argv)
 
-    today = datetime.today()
-    parser = argparse.ArgumentParser(description="ForexFactory Calendar Scraper")
-    parser.add_argument('--start', type=str, required=True,
-        help='Start date (YYYY-MM-DD)')
-    parser.add_argument('--end', type=str, required=True,
-        help='End date (YYYY-MM-DD)')
-    parser.add_argument('--csv', type=str, default="forex_factory_cache.csv",
-        help='Output CSV file')
-    parser.add_argument('--details', action='store_true', default=False,
-        help='Scrape event details')
+    try:
+        data = await scrape_range_pandas(
+            arguments.start,
+            arguments.end,
+            output_csv=arguments.csv,
+            scrape_details=arguments.details,
+        )
+    except (CalendarScrapeError, CalendarCsvError, ValueError) as exc:
+        logger.error("Calendar scrape failed: %s", exc)
+        return 1
 
-    args = parser.parse_args()
+    print(f"Scraped {len(data)} events to {arguments.csv}")
+    return 0
 
-    from_date = datetime.fromisoformat(args.start)
-    to_date = datetime.fromisoformat(args.end)
 
-    logger.info(f"Scraping {args.start} to {args.end}")
-    df = await scrape_range_pandas(from_date, to_date,
-        output_csv=args.csv, scrape_details=args.details)
-    logger.info(f"Scraped {len(df)} events")
+def run() -> None:
+    """Execute the asynchronous CLI as a console-script entry point."""
+    raise SystemExit(asyncio.run(main()))
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    run()

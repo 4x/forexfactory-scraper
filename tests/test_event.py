@@ -1,11 +1,11 @@
 """Unit tests for event module."""
-import unittest
-from datetime import datetime, timezone
 
-from economic_calendar.event import (
-    CalendarEvent, Impact, normalize_impact, parse_time_to_datetime
-)
+import unittest
+from datetime import UTC, datetime
+
 from forex_domain import Currency
+
+from economic_calendar.event import CalendarEvent, Impact, normalize_impact, parse_time_to_datetime
 
 
 class TestNormalizeImpact(unittest.TestCase):
@@ -67,27 +67,27 @@ class TestCalendarEvent(unittest.TestCase):
 
     def test_create_event(self):
         event = CalendarEvent(
-            time=datetime(2025, 11, 24, 8, 30, tzinfo=timezone.utc),
+            time=datetime(2025, 11, 24, 8, 30, tzinfo=UTC),
             currency=Currency(symbol="USD"),
             impact=Impact.HIGH,
-            event="Non-Farm Payrolls"
+            event="Non-Farm Payrolls",
         )
         self.assertEqual(event.event, "Non-Farm Payrolls")
         self.assertEqual(event.impact, Impact.HIGH)
 
     def test_optional_fields(self):
         event = CalendarEvent(
-            time=datetime(2025, 11, 24, tzinfo=timezone.utc),
+            time=datetime(2025, 11, 24, tzinfo=UTC),
             currency=Currency(symbol="EUR"),
             impact=Impact.MEDIUM,
             event="German ifo",
             forecast="88.6",
-            previous="88.4"
+            previous="88.4",
         )
         self.assertEqual(event.forecast, "88.6")
         self.assertEqual(event.previous, "88.4")
         self.assertIsNone(event.actual)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

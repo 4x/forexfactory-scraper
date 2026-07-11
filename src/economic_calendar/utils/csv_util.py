@@ -1,105 +1,123 @@
-# src/economic_calendar/csv_util.py
+"""CSV persistence helpers for economic calendar DataFrames."""
 
-import csv
-import os
+from __future__ import annotations
+
+from os import PathLike
+from pathlib import Path
+from typing import Any
+
 import pandas as pd
-from datetime import datetime
 
-import logging
+CSV_COLUMNS = [
+    "DateTime",
+    "Currency",
+    "Impact",
+    "Event",
+    "Actual",
+    "Forecast",
+    "Previous",
+    "Detail",
+]
+EVENT_KEY_COLUMNS = ("DateTime", "Currency", "Event")
+REFRESHABLE_COLUMNS = ("Impact", "Actual", "Forecast", "Previous", "Detail")
 
-logger = logging.getLogger(__name__)
 
-# Define the CSV columns
-CSV_COLUMNS = ["DateTime", "Currency", "Impact", "Event", "Actual", "Forecast", "Previous", "Detail"]
+class CalendarCsvError(RuntimeError):
+    """Raised when calendar CSV data cannot be read or written safely."""
 
-def ensure_csv_header(csv_file):
+
+def empty_calendar_dataframe() -> pd.DataFrame:
+    """Return an empty DataFrame with the public calendar schema."""
+    return pd.DataFrame(columns=CSV_COLUMNS)
+
+
+def read_existing_data(csv_file: str | PathLike[str]) -> pd.DataFrame:
+    """Read and validate an existing calendar CSV, or return an empty frame."""
+    path = Path(csv_file)
+    if not path.exists():
+        return empty_calendar_dataframe()
+
+    try:
+        data = pd.read_csv(path, dtype=str, keep_default_na=False)
+    except (OSError, pd.errors.ParserError, UnicodeError) as exc:
+        raise CalendarCsvError(f"Could not read calendar CSV {path}: {exc}") from exc
+
+    missing_columns = [column for column in CSV_COLUMNS if column not in data.columns]
+    if missing_columns:
+        joined = ", ".join(missing_columns)
+        raise CalendarCsvError(f"Calendar CSV {path} is missing columns: {joined}")
+    return data.loc[:, CSV_COLUMNS].copy()
+
+
+def write_data_to_csv(data: pd.DataFrame, csv_file: str | PathLike[str]) -> None:
+    """Atomically write calendar data in timestamp order."""
+    path = Path(csv_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    normalized = _with_schema(data).sort_values(by="DateTime", kind="stable")
+    temporary_path = path.with_name(f".{path.name}.tmp")
+    try:
+        normalized.to_csv(temporary_path, index=False)
+        temporary_path.replace(path)
+    except (OSError, ValueError) as exc:
+        temporary_path.unlink(missing_ok=True)
+        raise CalendarCsvError(f"Could not write calendar CSV {path}: {exc}") from exc
+
+
+def merge_new_data(existing_data: pd.DataFrame, new_data: pd.DataFrame) -> pd.DataFrame:
+    """Merge new observations, refreshing every newly populated event value.
+
+    Events are matched by timestamp, currency, and name. A blank value from the
+    latest scrape does not erase an older populated value.
     """
-    Ensure that the CSV file exists with the proper header.
-    """
-    if not os.path.exists(csv_file):
-        df = pd.DataFrame(columns=CSV_COLUMNS)
-        df.to_csv(csv_file, index=False)
+    existing = _with_schema(existing_data).reset_index(drop=True)
+    incoming = _with_schema(new_data).reset_index(drop=True)
+    if existing.empty:
+        return incoming
 
+    key_locations: dict[tuple[str, str, str], tuple[str, int]] = {
+        _event_key(row): ("existing", index) for index, row in existing.iterrows()
+    }
+    appended_rows: list[dict[str, Any]] = []
 
-def read_existing_data(csv_file):
-    """
-    Read the existing CSV data and return a DataFrame with the defined columns.
-    """
-    if os.path.exists(csv_file):
-        try:
-            df = pd.read_csv(csv_file, dtype=str)
-            # Ensure all columns exist in the DataFrame
-            for col in CSV_COLUMNS:
-                if col not in df.columns:
-                    df[col] = ""
-            return df[CSV_COLUMNS]
-        except Exception as e:
-            print(f"Error reading CSV: {e}")
-            return pd.DataFrame(columns=CSV_COLUMNS)
-    else:
-        return pd.DataFrame(columns=CSV_COLUMNS)
+    for _, row in incoming.iterrows():
+        key = _event_key(row)
+        location = key_locations.get(key)
+        if location is None:
+            key_locations[key] = ("appended", len(appended_rows))
+            appended_rows.append(row.to_dict())
+            continue
 
-def write_data_to_csv(df: pd.DataFrame, csv_file: str):
-    """
-    Write final merged data to CSV, overwriting it.
-    """
-    # sort the data by DateTime
-    df = df.sort_values(by="DateTime", ascending=True)
-    df.to_csv(csv_file, index=False)
+        collection, row_index = location
+        for column in REFRESHABLE_COLUMNS:
+            value = row[column]
+            if _has_value(value):
+                if collection == "existing":
+                    existing.at[row_index, column] = value
+                else:
+                    appended_rows[row_index][column] = value
 
-
-def merge_new_data(existing_df, new_df):
-    """
-    Merge new data into the existing DataFrame.
-
-    For each record in new_df:
-      - If the record does not exist in existing_df, append it.
-      - If the record exists:
-          - If the existing record's 'Detail' field is empty and the new record contains details,
-            update the 'Detail' field.
-          - Otherwise, leave the record unchanged.
-
-    A unique key is generated by concatenating DateTime, Currency, and Event.
-    """
-    if existing_df.empty:
-        return new_df
-
-    def add_unique_key(df):
-        df = df.copy()
-        df['unique_key'] = (
-            df["DateTime"].astype(str).str.strip() + "_" +
-            df["Currency"].astype(str).str.strip() + "_" +
-            df["Event"].astype(str).str.strip()
+    if appended_rows:
+        existing = pd.concat(
+            [existing, pd.DataFrame(appended_rows, columns=CSV_COLUMNS)],
+            ignore_index=True,
         )
-        return df
+    return existing.loc[:, CSV_COLUMNS]
 
-    existing_df = add_unique_key(existing_df)
-    new_df = add_unique_key(new_df)
 
-    # Use the unique key as the index for easy lookup
-    existing_df.set_index('unique_key', inplace=True)
-    new_df.set_index('unique_key', inplace=True)
+def _with_schema(data: pd.DataFrame) -> pd.DataFrame:
+    """Validate and normalize a DataFrame to the public calendar schema."""
+    missing_columns = [column for column in CSV_COLUMNS if column not in data.columns]
+    if missing_columns:
+        joined = ", ".join(missing_columns)
+        raise CalendarCsvError(f"Calendar DataFrame is missing columns: {joined}")
+    return data.loc[:, CSV_COLUMNS].copy()
 
-    # Accumulate new rows that are not present in existing_df
-    new_rows_list = []
-    for key, new_row in new_df.iterrows():
-        if key in existing_df.index:
-            # Retrieve the 'Detail' field for comparison
-            existing_detail = str(existing_df.at[key, "Detail"]).strip() if pd.notna(existing_df.at[key, "Detail"]) else ""
-            new_detail = str(new_row["Detail"]).strip() if pd.notna(new_row["Detail"]) else ""
-            # Update the 'Detail' field only if it is missing in the existing record
-            # and if the new row contains detail data.
-            if not existing_detail and new_detail:
-                existing_df.at[key, "Detail"] = new_detail
-        else:
-            new_rows_list.append(new_row)
 
-    if new_rows_list:
-        new_rows_df = pd.DataFrame(new_rows_list)
-        # Concatenate new rows with the existing DataFrame
-        existing_df = pd.concat([existing_df, new_rows_df])
+def _event_key(row: pd.Series) -> tuple[str, str, str]:
+    """Build the stable public event key used by legacy calendar CSV files."""
+    return tuple(str(row[column]).strip() for column in EVENT_KEY_COLUMNS)
 
-    # Reset the index and ensure the DataFrame has the original column order
-    merged_df = existing_df.reset_index(drop=True)
-    merged_df = merged_df[CSV_COLUMNS]
-    return merged_df
+
+def _has_value(value: Any) -> bool:
+    """Return whether a scraped value should refresh cached data."""
+    return not pd.isna(value) and bool(str(value).strip())

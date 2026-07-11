@@ -1,7 +1,8 @@
 """
 Scrape ForexFactory.com calendar events and central bank rates as pandas DataFrames.
 """
-from .scraper import scrape_range_pandas
-from .bankrate_scraper import scrape_bank_rates
 
-__all__ = ["scrape_range_pandas", "scrape_bank_rates"]
+from .bankrate_scraper import scrape_bank_rates
+from .scraper import CalendarScrapeError, scrape_range_pandas
+
+__all__ = ["CalendarScrapeError", "scrape_bank_rates", "scrape_range_pandas"]

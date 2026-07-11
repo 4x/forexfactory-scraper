@@ -1,12 +1,12 @@
 """Integration tests for ForexFactory bank rates scraper."""
+
 import unittest
 from datetime import date
 
 import pytest
-
-from economic_calendar.bankrate_scraper import scrape_bank_rates
 from forex_domain import Currency
 
+from economic_calendar.bankrate_scraper import scrape_bank_rates
 
 pytestmark = pytest.mark.integration
 
@@ -41,7 +41,7 @@ class TestBankRatesScrape(unittest.IsolatedAsyncioTestCase):
             # pandas may return Timestamp, check it can be converted to date
             try:
                 updated_date = first_row["Updated"]
-                if hasattr(updated_date, 'date'):
+                if hasattr(updated_date, "date"):
                     updated_date = updated_date.date()
                 self.assertIsInstance(updated_date, date)
             except Exception:
@@ -52,7 +52,7 @@ class TestBankRatesScrape(unittest.IsolatedAsyncioTestCase):
         if not isinstance(first_row["Next"], type(None)) and str(first_row["Next"]) != "NaT":
             try:
                 next_date = first_row["Next"]
-                if hasattr(next_date, 'date'):
+                if hasattr(next_date, "date"):
                     next_date = next_date.date()
                 self.assertIsInstance(next_date, date)
             except Exception:
@@ -66,5 +66,5 @@ class TestBankRatesScrape(unittest.IsolatedAsyncioTestCase):
         self.assertIn("GBP", currencies, "Should include GBP")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

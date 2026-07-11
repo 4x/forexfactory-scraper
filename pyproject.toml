@@ -10,13 +10,23 @@ authors = [
 ]
 
 dependencies = [
-	"nodriver",
-	"python-dateutil",
-	"tzdata",
-	"pandas",
-	"rich>=14.1.0",
-	"forex-domain",
-	"hawaiifx-logging",
+  "forex-domain",
+  "hawaiifx-logging",
+  "nodriver>=0.50.3",
+  "pandas>=3.0.3",
+  "rich>=14.1.0",
+  "tzdata>=2026.3",
+]
+
+[project.scripts]
+economic-calendar = "economic_calendar.main:run"
+
+[dependency-groups]
+dev = [
+  "pytest>=9.0.0",
+  "pytest-asyncio>=1.3.0",
+  "python-dateutil>=2.9.0.post0",
+  "ruff>=0.12.0",
 ]
 
 [project.urls]
@@ -30,5 +40,23 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.uv.sources]
-forex-domain = { workspace = true }
-hawaiifx-logging = { workspace = true }
+forex-domain = { path = "../forex-domain", editable = true }
+hawaiifx-logging = { path = "../hawaiifx-logging", editable = true }
+
+# Make this nested repository its own uv project boundary instead of inheriting
+# the HawaiiFX workspace two directories above it.
+[tool.uv.workspace]
+members = []
+
+[tool.pytest.ini_options]
+markers = [
+  "integration: tests that launch a browser and access live websites",
+]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

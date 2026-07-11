@@ -3,8 +3,9 @@ forex_factory_catalog.csv
 logs_file
 chromedriver.exe
 venv
-src/economic_calendar/__pycache__/*
-*/__pycache__/*
+.venv/
+__pycache__/
+*.py[cod]
 *.csv
 economic_calendar_debug_*
 src/economic_calendar/utils/__pycache__/*

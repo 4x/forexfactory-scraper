@@ -10,10 +10,7 @@ def test_build_calendar_url_uses_forex_factory() -> None:
     """Build daily calendar URLs against the supported Forex Factory host."""
     target_date = datetime(2026, 6, 20)
 
-    assert (
-        build_calendar_url(target_date)
-        == "https://www.forexfactory.com/calendar?day=jun20.2026"
-    )
+    assert build_calendar_url(target_date) == "https://www.forexfactory.com/calendar?day=jun20.2026"
 
 
 def test_save_debug_snapshot_uses_runtime_data_directory(
