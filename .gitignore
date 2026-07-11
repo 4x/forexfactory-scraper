@@ -1,0 +1,14 @@
+errors.csv
+forex_factory_catalog.csv
+logs_file
+chromedriver.exe
+venv
+src/economic_calendar/__pycache__/*
+*/__pycache__/*
+*.csv
+economic_calendar_debug_*
+src/economic_calendar/utils/__pycache__/*
+src/economic_calendar.egg-info/
+.claude/
+build/
+*.egg-info/

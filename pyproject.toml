@@ -1,0 +1,34 @@
+[project]
+name = "economic-calendar"
+version = "0.1.0"
+description = "Gets calendar events from ForexFactory.com calendar"
+readme = "README.md"
+requires-python = ">=3.14"
+license = { text = "MIT" }
+authors = [
+  { name = "4x" }
+]
+
+dependencies = [
+	"nodriver",
+	"python-dateutil",
+	"tzdata",
+	"pandas",
+	"rich>=14.1.0",
+	"forex-domain",
+	"hawaiifx-logging",
+]
+
+[project.urls]
+Repository = "https://github.com/4x/economic-calendar"
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.uv.sources]
+forex-domain = { workspace = true }
+hawaiifx-logging = { workspace = true }
