@@ -7,7 +7,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from os import PathLike
 from pathlib import Path
 from typing import Any, Protocol
@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 FOREX_FACTORY_CALENDAR_URL = "https://www.forexfactory.com/calendar"
 DEBUG_DIRECTORY_ENV_VAR = "ECONOMIC_CALENDAR_DEBUG_DIR"
 DEFAULT_DEBUG_DIRECTORY = Path("data/economic-calendar/debug")
+DEFAULT_CALENDAR_CACHE_FILE = Path("data/economic-calendar/calendar.csv")
+DEFAULT_REQUIRED_FRESHNESS = timedelta(hours=24)
 MAX_DEBUG_SNAPSHOT_CHARACTERS = 300_000
 SCRAPE_ATTEMPTS = 2
 RETRY_DELAY_SECONDS = 0.5
@@ -160,18 +162,29 @@ async def scrape_range_pandas(
     to_date: datetime,
     output_csv: str | PathLike[str] | None = None,
     scrape_details: bool = False,
+    required_freshness: timedelta = DEFAULT_REQUIRED_FRESHNESS,
 ) -> pd.DataFrame:
-    """Scrape a date range and return calendar events as a DataFrame.
+    """Return cached or freshly scraped calendar events for a date range.
 
     The browser's IANA timezone is applied to each event, including historical
-    daylight-saving transitions. When ``output_csv`` is supplied, fresh values
-    are merged into the existing cache and written once after the full range has
-    completed successfully.
+    daylight-saving transitions. Results are always persisted. A cache written
+    within ``required_freshness`` is returned without launching a browser;
+    otherwise fresh values are merged into it and written once after the full
+    range has completed successfully. Pass ``output_csv`` to select a cache
+    location, or omit it to use the shared package cache.
     """
     _validate_date_range(from_date, to_date)
-    existing_data = (
-        read_existing_data(output_csv) if output_csv is not None else empty_calendar_dataframe()
-    )
+    _validate_required_freshness(required_freshness)
+    cache_path = Path(output_csv) if output_csv is not None else DEFAULT_CALENDAR_CACHE_FILE
+    existing_data = read_existing_data(cache_path)
+    if _is_fresh_cache(cache_path, required_freshness):
+        cached_data = _filter_calendar_range(existing_data, from_date, to_date)
+        logger.info(
+            "Loaded %d cached calendar events from %s",
+            len(cached_data),
+            cache_path,
+        )
+        return cached_data
 
     browser = None
     all_events: list[CalendarEvent] = []
@@ -200,9 +213,8 @@ async def scrape_range_pandas(
                 logger.error("Could not close the calendar browser", exc_info=True)
 
     scraped_data = events_to_dataframe(all_events)
-    if output_csv is not None:
-        merged_data = merge_new_data(existing_data, scraped_data)
-        write_data_to_csv(merged_data, output_csv)
+    merged_data = merge_new_data(existing_data, scraped_data)
+    write_data_to_csv(merged_data, cache_path)
 
     logger.info(
         "Scraped %d calendar events from %s through %s",
@@ -340,6 +352,50 @@ def _validate_date_range(from_date: datetime, to_date: datetime) -> None:
     """Reject inverted calendar ranges before launching a browser."""
     if from_date.date() > to_date.date():
         raise ValueError("from_date must be on or before to_date")
+
+
+def _validate_required_freshness(required_freshness: timedelta) -> None:
+    """Reject freshness windows that cannot represent a usable cache age."""
+    if not isinstance(required_freshness, timedelta):
+        raise TypeError("required_freshness must be a datetime.timedelta")
+    if required_freshness < timedelta(0):
+        raise ValueError("required_freshness must not be negative")
+
+
+def _is_fresh_cache(cache_path: Path, required_freshness: timedelta) -> bool:
+    """Return whether a persisted calendar is within the requested age."""
+    if not cache_path.is_file():
+        return False
+    modified_at = datetime.fromtimestamp(cache_path.stat().st_mtime, tz=UTC)
+    return datetime.now(UTC) - modified_at <= required_freshness
+
+
+def _filter_calendar_range(
+    data: pd.DataFrame,
+    from_date: datetime,
+    to_date: datetime,
+) -> pd.DataFrame:
+    """Select cached events whose local calendar dates are in the requested range."""
+    if data.empty:
+        return data.copy()
+    timestamps = data["DateTime"].map(_parse_cached_datetime)
+    invalid_timestamps = timestamps.isna()
+    if invalid_timestamps.any():
+        invalid_count = int(invalid_timestamps.sum())
+        raise CalendarScrapeError(
+            f"Persisted calendar contains {invalid_count} invalid DateTime value(s)"
+        )
+    dates = timestamps.map(lambda value: value.date())
+    matches = (dates >= from_date.date()) & (dates <= to_date.date())
+    return data.loc[matches, CSV_COLUMNS].reset_index(drop=True)
+
+
+def _parse_cached_datetime(value: object) -> datetime | None:
+    """Parse an ISO cache timestamp without discarding its local date offset."""
+    try:
+        return datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
 
 
 def _calendar_dates(from_date: datetime, to_date: datetime) -> list[datetime]:

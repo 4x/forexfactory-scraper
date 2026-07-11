@@ -49,7 +49,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-To maintain a CSV cache, pass `output_csv`:
+Every call persists its result. By default, all callers share `data/economic-calendar/calendar.csv`. Pass `output_csv` to select another cache location:
 
 ```python
 data = await scrape_range_pandas(
@@ -59,7 +59,19 @@ data = await scrape_range_pandas(
 )
 ```
 
-The method still returns only the events from the current scrape. After the whole requested range succeeds, the CSV cache is merged and atomically replaced. Existing rows receive newly populated impact, actual, forecast, previous, and detail values; a blank fresh value does not erase populated cached data.
+`required_freshness` defaults to 24 hours. When the persisted CSV is younger than that, the requested date range is returned from disk without starting a browser. Supply another `timedelta` to change the window; `timedelta(0)` always requires a new scrape in normal use.
+
+```python
+from datetime import timedelta
+
+data = await scrape_range_pandas(
+    from_date=datetime(2026, 7, 6),
+    to_date=datetime(2026, 7, 12),
+    required_freshness=timedelta(hours=6),
+)
+```
+
+After a scrape succeeds, the CSV cache is merged and atomically replaced. Existing rows receive newly populated impact, actual, forecast, previous, and detail values; a blank fresh value does not erase populated cached data. Whether loaded or freshly scraped, the method returns only events in the requested date range.
 
 Set `scrape_details=True` to open each available event detail and serialize its specification table into the `Detail` field. Cached details are reused when possible. Detail scraping is slower because Forex Factory loads each panel on demand.
 
