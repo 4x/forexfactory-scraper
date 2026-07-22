@@ -25,6 +25,8 @@ uv sync
 uv run pytest -m "not integration" -q
 ```
 
+`nodriver` is pinned to commit `0779a83a466d6aaf174c5be57327e9092bc67a21` in the `4x/nodriver` fork. The published 0.50.3 generator used the host's default text encoding and emitted a non-UTF-8 byte in `nodriver/cdp/network.py` on Windows; current Python 3.14 releases correctly reject that source. The pinned commit makes generated CDP text explicitly UTF-8 and repairs the affected generated module. Keep the immutable pin until a later upstream release contains the same fix.
+
 The empty local `[tool.uv.workspace]` table makes this nested repository its own uv project boundary. If the repository is moved away from the sibling layout, update the two paths under `[tool.uv.sources]` in `pyproject.toml`.
 
 ## Calendar API

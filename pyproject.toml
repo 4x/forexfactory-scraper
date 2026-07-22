@@ -12,7 +12,7 @@ authors = [
 dependencies = [
   "forex-domain",
   "hawaiifx-logging",
-  "nodriver>=0.50.3",
+  "nodriver @ git+https://github.com/4x/nodriver.git@0779a83a466d6aaf174c5be57327e9092bc67a21",
   "pandas>=3.0.3",
   "rich>=14.1.0",
   "tzdata>=2026.3",
