@@ -11,6 +11,7 @@ authors = [
 
 dependencies = [
   "forex-domain",
+  "hawaiifx-environment",
   "hawaiifx-logging",
   "nodriver @ git+https://github.com/4x/nodriver.git@0779a83a466d6aaf174c5be57327e9092bc67a21",
   "pandas>=3.0.3",
@@ -41,6 +42,7 @@ where = ["src"]
 
 [tool.uv.sources]
 forex-domain = { path = "../forex-domain", editable = true }
+hawaiifx-environment = { path = "../hawaiifx-environment", editable = true }
 hawaiifx-logging = { path = "../hawaiifx-logging", editable = true }
 
 # Make this nested repository its own uv project boundary instead of inheriting

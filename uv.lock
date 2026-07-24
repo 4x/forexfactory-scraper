@@ -42,6 +42,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "forex-domain" },
+    { name = "hawaiifx-environment" },
     { name = "hawaiifx-logging" },
     { name = "nodriver" },
     { name = "pandas" },
@@ -60,6 +61,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "forex-domain", editable = "../forex-domain" },
+    { name = "hawaiifx-environment", editable = "../hawaiifx-environment" },
     { name = "hawaiifx-logging", editable = "../hawaiifx-logging" },
     { name = "nodriver", git = "https://github.com/4x/nodriver.git?rev=0779a83a466d6aaf174c5be57327e9092bc67a21#0779a83a466d6aaf174c5be57327e9092bc67a21" },
     { name = "pandas", specifier = ">=3.0.3" },
@@ -87,18 +89,29 @@ dependencies = [
 requires-dist = [{ name = "pydantic", specifier = ">=2.11.7" }]
 
 [[package]]
+name = "hawaiifx-environment"
+version = "0.1.0"
+source = { editable = "../hawaiifx-environment" }
+dependencies = [
+    { name = "python-dotenv" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "python-dotenv", specifier = ">=1.1.0" }]
+
+[[package]]
 name = "hawaiifx-logging"
 version = "0.1.0"
 source = { editable = "../hawaiifx-logging" }
 dependencies = [
-    { name = "python-dotenv" },
+    { name = "hawaiifx-environment" },
     { name = "rich" },
     { name = "tzlocal" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "python-dotenv", specifier = ">=1.1.0" },
+    { name = "hawaiifx-environment", editable = "../hawaiifx-environment" },
     { name = "rich", specifier = ">=14.0.0" },
     { name = "tzlocal", specifier = ">=5.3.1" },
 ]

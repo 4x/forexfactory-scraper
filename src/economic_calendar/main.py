@@ -6,12 +6,16 @@ import argparse
 import asyncio
 import logging
 from datetime import datetime
+from pathlib import Path
 
-from .scraper import CalendarScrapeError, scrape_range_pandas
+from hawaiifx_environment import load_application_environment
+
+from .scraper import CalendarScrapeError, calendar_cache_path, scrape_range_pandas
 from .utils.csv_util import CalendarCsvError
 from .utils.logging import configure_logging
 
 logger = logging.getLogger(__name__)
+DEFAULT_PACKAGE_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -31,8 +35,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--csv",
-        default="forex_factory_cache.csv",
-        help="Output CSV file",
+        default=None,
+        help="Output CSV file; defaults to the package-owned shared cache",
     )
     parser.add_argument(
         "--details",
@@ -44,6 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 async def main(argv: list[str] | None = None) -> int:
     """Run the calendar CLI and return its process exit code."""
+    load_application_environment(DEFAULT_PACKAGE_ENV_PATH)
     configure_logging()
     logging.getLogger("nodriver").setLevel(logging.WARNING)
     logging.getLogger("websockets").setLevel(logging.WARNING)
@@ -60,7 +65,8 @@ async def main(argv: list[str] | None = None) -> int:
         logger.error("Calendar scrape failed: %s", exc)
         return 1
 
-    print(f"Scraped {len(data)} events to {arguments.csv}")
+    destination = Path(arguments.csv) if arguments.csv else calendar_cache_path()
+    print(f"Scraped {len(data)} events to {destination}")
     return 0
 
 

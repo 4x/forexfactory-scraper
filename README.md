@@ -18,7 +18,7 @@ HawaiiFX/
     └── hawaiifx-logging/
 ```
 
-`forex-domain` and `hawaiifx-logging` are configured as editable relative path sources. From this directory, install the locked environment and verify it with:
+`forex-domain`, `hawaiifx-environment`, and `hawaiifx-logging` are configured as editable relative path sources. From this directory, install the locked environment and verify it with:
 
 ```powershell
 uv sync
@@ -51,7 +51,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Every call persists its result. By default, all callers share `data/economic-calendar/calendar.csv`. Pass `output_csv` to select another cache location:
+Every call persists its result. By default, all callers share `<MARKET_DATA_DIR>/economic-calendar/calendar.csv`, with `MARKET_DATA_DIR=data` when unset. The package-specific `ECONOMIC_CALENDAR_CACHE_PATH` can override the complete cache path. Pass `output_csv` for a one-call override:
 
 ```python
 data = await scrape_range_pandas(
@@ -101,6 +101,8 @@ uv run economic-calendar --start 2026-07-06 --end 2026-07-12 --csv data/calendar
 uv run economic-calendar --start 2026-07-10 --end 2026-07-10 --details
 ```
 
+The standalone command loads `packages/economic-calendar/.env` over the HawaiiFX repository environment, subject to exported-process precedence.
+
 ## Extraction design
 
 The previous calendar scraper had two incompatible mechanisms:
@@ -116,7 +118,7 @@ Selectors and page actions live in `src/economic_calendar/extractor.py`; browser
 
 Malformed payloads, invalid currencies, browser failures, detail failures, and incompatible CSV files raise explicit exceptions instead of silently returning empty data or overwriting a cache.
 
-After a final page extraction failure, a truncated HTML snapshot is stored under `data/economic-calendar/debug/`. Set `ECONOMIC_CALENDAR_DEBUG_DIR` to select another runtime location.
+After a final page extraction failure, a truncated HTML snapshot is stored under `<MARKET_DATA_DIR>/economic-calendar/debug/`. Set `ECONOMIC_CALENDAR_DEBUG_DIR` to select another runtime location.
 
 ## Central-bank rates
 

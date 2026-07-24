@@ -36,6 +36,8 @@ logger = logging.getLogger(__name__)
 
 FOREX_FACTORY_CALENDAR_URL = "https://www.forexfactory.com/calendar"
 DEBUG_DIRECTORY_ENV_VAR = "ECONOMIC_CALENDAR_DEBUG_DIR"
+CALENDAR_CACHE_PATH_ENV_VAR = "ECONOMIC_CALENDAR_CACHE_PATH"
+MARKET_DATA_DIRECTORY_ENV_VAR = "MARKET_DATA_DIR"
 DEFAULT_DEBUG_DIRECTORY = Path("data/economic-calendar/debug")
 DEFAULT_CALENDAR_CACHE_FILE = Path("data/economic-calendar/calendar.csv")
 DEFAULT_REQUIRED_FRESHNESS = timedelta(hours=24)
@@ -73,7 +75,12 @@ def build_calendar_url(the_date: datetime) -> str:
 
 def save_debug_snapshot(page_html: str, the_date: datetime) -> Path:
     """Save a truncated scraper diagnostic below the runtime data directory."""
-    debug_directory = Path(os.getenv(DEBUG_DIRECTORY_ENV_VAR, str(DEFAULT_DEBUG_DIRECTORY)))
+    debug_directory = Path(
+        os.getenv(
+            DEBUG_DIRECTORY_ENV_VAR,
+            str(_market_data_directory() / "economic-calendar" / "debug"),
+        )
+    )
     debug_directory.mkdir(parents=True, exist_ok=True)
     snapshot_path = debug_directory / f"economic_calendar_debug_{the_date.strftime('%Y%m%d')}.html"
     snapshot_path.write_text(
@@ -81,6 +88,16 @@ def save_debug_snapshot(page_html: str, the_date: datetime) -> Path:
         encoding="utf-8",
     )
     return snapshot_path
+
+
+def calendar_cache_path() -> Path:
+    """Return the package-owned economic-calendar cache path."""
+    return Path(
+        os.getenv(
+            CALENDAR_CACHE_PATH_ENV_VAR,
+            str(_market_data_directory() / "economic-calendar" / "calendar.csv"),
+        )
+    )
 
 
 def events_to_dataframe(events: list[CalendarEvent]) -> pd.DataFrame:
@@ -175,7 +192,11 @@ async def scrape_range_pandas(
     """
     _validate_date_range(from_date, to_date)
     _validate_required_freshness(required_freshness)
-    cache_path = Path(output_csv) if output_csv is not None else DEFAULT_CALENDAR_CACHE_FILE
+    cache_path = (
+        Path(output_csv)
+        if output_csv is not None
+        else calendar_cache_path()
+    )
     existing_data = read_existing_data(cache_path)
     if _is_fresh_cache(cache_path, required_freshness):
         cached_data = _filter_calendar_range(existing_data, from_date, to_date)
@@ -352,6 +373,16 @@ def _validate_date_range(from_date: datetime, to_date: datetime) -> None:
     """Reject inverted calendar ranges before launching a browser."""
     if from_date.date() > to_date.date():
         raise ValueError("from_date must be on or before to_date")
+
+
+def _market_data_directory() -> Path:
+    """Return the shared root for market-data artifacts."""
+    return Path(
+        os.getenv(
+            MARKET_DATA_DIRECTORY_ENV_VAR,
+            str(DEFAULT_CALENDAR_CACHE_FILE.parents[1]),
+        )
+    )
 
 
 def _validate_required_freshness(required_freshness: timedelta) -> None:
