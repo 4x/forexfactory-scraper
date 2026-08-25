@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -38,9 +39,7 @@ def test_calendar_cache_path_uses_shared_market_data_directory(
     monkeypatch.delenv("ECONOMIC_CALENDAR_CACHE_PATH", raising=False)
     monkeypatch.setenv("MARKET_DATA_DIR", str(tmp_path))
 
-    assert scraper.calendar_cache_path() == (
-        tmp_path / "economic-calendar" / "calendar.csv"
-    )
+    assert scraper.calendar_cache_path() == (tmp_path / "economic-calendar" / "calendar.csv")
 
 
 def test_calendar_cache_path_allows_package_override(
@@ -84,6 +83,69 @@ async def test_scrape_range_returns_fresh_cache_without_starting_browser(
     )
 
     assert result["Event"].tolist() == ["Event 1"]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_stale_cache_refresh_starts_one_browser(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Serialize refreshers and let waiters consume the first process's cache."""
+    cache_path = tmp_path / "calendar.csv"
+    scrape_started = asyncio.Event()
+    allow_scrape_to_finish = asyncio.Event()
+    browser_start_count = 0
+
+    class FakeBrowser:
+        """Provide the browser lifecycle used before the patched day scrape."""
+
+        async def get(self, _url: str) -> object:
+            """Return an unused fake page."""
+            return object()
+
+        def stop(self) -> None:
+            """Accept deterministic browser cleanup."""
+
+    async def fake_browser_start() -> FakeBrowser:
+        """Count browser launches across both concurrent callers."""
+        nonlocal browser_start_count
+        browser_start_count += 1
+        return FakeBrowser()
+
+    async def gated_day_scrape(*_: object, **__: object) -> list[object]:
+        """Hold the refresh lock until the second caller has started waiting."""
+        scrape_started.set()
+        await allow_scrape_to_finish.wait()
+        return []
+
+    monkeypatch.setattr(scraper.uc, "start", fake_browser_start)
+    monkeypatch.setattr(scraper, "scrape_day", gated_day_scrape)
+
+    first = asyncio.create_task(
+        scraper.scrape_range_pandas(
+            datetime(2026, 7, 6),
+            datetime(2026, 7, 6),
+            output_csv=cache_path,
+        )
+    )
+    await scrape_started.wait()
+    second = asyncio.create_task(
+        scraper.scrape_range_pandas(
+            datetime(2026, 7, 6),
+            datetime(2026, 7, 6),
+            output_csv=cache_path,
+        )
+    )
+    await asyncio.sleep(scraper.CALENDAR_REFRESH_LOCK_POLL_SECONDS * 2)
+
+    assert browser_start_count == 1
+
+    allow_scrape_to_finish.set()
+    first_result, second_result = await asyncio.gather(first, second)
+
+    assert first_result.empty
+    assert second_result.empty
+    assert browser_start_count == 1
 
 
 def test_scrape_range_rejects_negative_freshness() -> None:

@@ -75,6 +75,8 @@ data = await scrape_range_pandas(
 
 After a scrape succeeds, the CSV cache is merged and atomically replaced. Existing rows receive newly populated impact, actual, forecast, previous, and detail values; a blank fresh value does not erase populated cached data. Whether loaded or freshly scraped, the method returns only events in the requested date range.
 
+Stale-cache refresh is serialized with a cache-specific operating-system file lock. When several application processes request the shared cache at once, one process launches the browser while the others wait and then recheck the refreshed cache. This keeps multi-lane supervisors from starting redundant Chromium sessions and exhausting host memory. A lock-wait timeout raises `CalendarScrapeError`; the lock file itself may remain on disk because ownership is tracked by the operating system rather than by file existence.
+
 Set `scrape_details=True` to open each available event detail and serialize its specification table into the `Detail` field. Cached details are reused when possible. Detail scraping is slower because Forex Factory loads each panel on demand.
 
 ## DataFrame schema

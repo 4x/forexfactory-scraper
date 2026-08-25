@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from os import PathLike
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import nodriver as uc
@@ -41,6 +43,8 @@ MARKET_DATA_DIRECTORY_ENV_VAR = "MARKET_DATA_DIR"
 DEFAULT_DEBUG_DIRECTORY = Path("data/economic-calendar/debug")
 DEFAULT_CALENDAR_CACHE_FILE = Path("data/economic-calendar/calendar.csv")
 DEFAULT_REQUIRED_FRESHNESS = timedelta(hours=24)
+CALENDAR_REFRESH_LOCK_TIMEOUT_SECONDS = 180.0
+CALENDAR_REFRESH_LOCK_POLL_SECONDS = 0.1
 MAX_DEBUG_SNAPSHOT_CHARACTERS = 300_000
 SCRAPE_ATTEMPTS = 2
 RETRY_DELAY_SECONDS = 0.5
@@ -192,11 +196,7 @@ async def scrape_range_pandas(
     """
     _validate_date_range(from_date, to_date)
     _validate_required_freshness(required_freshness)
-    cache_path = (
-        Path(output_csv)
-        if output_csv is not None
-        else calendar_cache_path()
-    )
+    cache_path = Path(output_csv) if output_csv is not None else calendar_cache_path()
     existing_data = read_existing_data(cache_path)
     if _is_fresh_cache(cache_path, required_freshness):
         cached_data = _filter_calendar_range(existing_data, from_date, to_date)
@@ -207,43 +207,64 @@ async def scrape_range_pandas(
         )
         return cached_data
 
-    browser = None
-    all_events: list[CalendarEvent] = []
+    refresh_lock = await _acquire_calendar_refresh_lock(cache_path)
     try:
-        browser = await uc.start()
-        page = await browser.get("about:blank")
-        for the_date in _calendar_dates(from_date, to_date):
-            day_events = await scrape_day(
-                page,
-                the_date,
-                existing_data=existing_data,
-                scrape_details=scrape_details,
+        existing_data = read_existing_data(cache_path)
+        if _is_fresh_cache(cache_path, required_freshness):
+            cached_data = _filter_calendar_range(existing_data, from_date, to_date)
+            logger.info(
+                "Loaded %d calendar events refreshed by another process from %s",
+                len(cached_data),
+                cache_path,
             )
-            all_events.extend(day_events)
-    except CalendarScrapeError:
-        raise
-    except Exception as exc:
-        logger.error("Calendar browser session failed", exc_info=True)
-        raise CalendarScrapeError(f"Calendar browser session failed: {exc}") from exc
+            return cached_data
+
+        browser = None
+        all_events: list[CalendarEvent] = []
+        try:
+            browser = await uc.start()
+            page = await browser.get("about:blank")
+            for the_date in _calendar_dates(from_date, to_date):
+                day_events = await scrape_day(
+                    page,
+                    the_date,
+                    existing_data=existing_data,
+                    scrape_details=scrape_details,
+                )
+                all_events.extend(day_events)
+        except CalendarScrapeError:
+            raise
+        except Exception as exc:
+            logger.error("Calendar browser session failed", exc_info=True)
+            raise CalendarScrapeError(f"Calendar browser session failed: {exc}") from exc
+        finally:
+            if browser is not None:
+                try:
+                    browser.stop()
+                    await asyncio.sleep(0)
+                except Exception:
+                    logger.error("Could not close the calendar browser", exc_info=True)
+
+        scraped_data = events_to_dataframe(all_events)
+        merged_data = merge_new_data(existing_data, scraped_data)
+        write_data_to_csv(merged_data, cache_path)
+
+        logger.info(
+            "Scraped %d calendar events from %s through %s",
+            len(all_events),
+            from_date.date(),
+            to_date.date(),
+        )
+        return scraped_data
     finally:
-        if browser is not None:
-            try:
-                browser.stop()
-                await asyncio.sleep(0)
-            except Exception:
-                logger.error("Could not close the calendar browser", exc_info=True)
-
-    scraped_data = events_to_dataframe(all_events)
-    merged_data = merge_new_data(existing_data, scraped_data)
-    write_data_to_csv(merged_data, cache_path)
-
-    logger.info(
-        "Scraped %d calendar events from %s through %s",
-        len(all_events),
-        from_date.date(),
-        to_date.date(),
-    )
-    return scraped_data
+        try:
+            await asyncio.to_thread(_release_calendar_refresh_lock, refresh_lock)
+        except OSError:
+            logger.error(
+                "Could not release calendar refresh lock for %s",
+                cache_path,
+                exc_info=True,
+            )
 
 
 async def scrape_day(
@@ -391,6 +412,76 @@ def _validate_required_freshness(required_freshness: timedelta) -> None:
         raise TypeError("required_freshness must be a datetime.timedelta")
     if required_freshness < timedelta(0):
         raise ValueError("required_freshness must not be negative")
+
+
+async def _acquire_calendar_refresh_lock(cache_path: Path) -> BinaryIO:
+    """Acquire the cache-specific interprocess refresh lock without blocking asyncio."""
+    lock_path = cache_path.with_name(f".{cache_path.name}.refresh.lock")
+    try:
+        return await asyncio.to_thread(_acquire_file_lock, lock_path)
+    except TimeoutError as exc:
+        raise CalendarScrapeError(
+            "Timed out waiting for another process to refresh the economic-calendar "
+            f"cache at {cache_path}"
+        ) from exc
+
+
+def _acquire_file_lock(lock_path: Path) -> BinaryIO:
+    """Open and exclusively lock one byte of a cross-platform lock file."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("a+b")
+    handle.seek(0, os.SEEK_END)
+    if handle.tell() == 0:
+        handle.write(b"\0")
+        handle.flush()
+    deadline = time.monotonic() + CALENDAR_REFRESH_LOCK_TIMEOUT_SECONDS
+    try:
+        while True:
+            try:
+                _lock_file(handle)
+                return handle
+            except OSError as exc:
+                if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"Timed out acquiring calendar refresh lock {lock_path}"
+                    ) from exc
+                time.sleep(min(CALENDAR_REFRESH_LOCK_POLL_SECONDS, remaining))
+    except BaseException:
+        handle.close()
+        raise
+
+
+def _lock_file(handle: BinaryIO) -> None:
+    """Acquire a non-blocking operating-system lock for one open lock file."""
+    handle.seek(0)
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        return
+
+    import fcntl
+
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _release_calendar_refresh_lock(handle: BinaryIO) -> None:
+    """Release and close one acquired calendar refresh lock handle."""
+    try:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
 
 
 def _is_fresh_cache(cache_path: Path, required_freshness: timedelta) -> bool:
